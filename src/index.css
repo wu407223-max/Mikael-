@@ -308,6 +308,24 @@ input {
   padding: 16px;
 }
 
+.ask-launch {
+  min-height: 44px;
+  padding-inline: 18px;
+  font-weight: 700;
+}
+
+.sheet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.sheet-actions button {
+  min-height: 44px;
+  flex: 1 1 88px;
+}
+
 .sheet h2 {
   margin: 0 0 4px;
   font-size: 20px;

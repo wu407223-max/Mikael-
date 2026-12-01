@@ -1,7 +1,11 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
-import { AttributionControl, GeoJSONSource, Map as MapLibreMap, Marker, type PointLike } from 'maplibre-gl'
+import { AttributionControl, GeoJSONSource, Map as MapLibreMap, Marker, setWorkerUrl } from 'maplibre-gl'
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import 'maplibre-gl/dist/maplibre-gl.css'
+import { containingRegionId, indexRegions, type RegionIndexEntry } from '@/lib/hit.ts'
 import type { DashCollection, GeoCollection, Scope } from '@/types.ts'
+
+setWorkerUrl(maplibreWorkerUrl)
 
 export type MapLabel = {
   id: string
@@ -87,6 +91,8 @@ export function GlobeMap({
   const mapRef = useRef<MapLibreMap | null>(null)
   const markersRef = useRef<Marker[]>([])
   const hoverRef = useRef<string | null>(null)
+  const indexRef = useRef<RegionIndexEntry[]>([])
+  const microRef = useRef<GeoCollection | null>(null)
   const [ready, setReady] = useState(false)
   const stateRef = useRef({ solvedIds, revealedIds, activeId, onRegionClick, onEmptyClick, onBearing, onImageryFallback })
   useEffect(() => {
@@ -95,7 +101,19 @@ export function GlobeMap({
 
   useImperativeHandle(ref, () => ({
     flyTo(lon, lat, zoom) {
-      mapRef.current?.flyTo({ center: [lon, lat], zoom, speed: 0.8, curve: 1.35, essential: true })
+      const map = mapRef.current
+      if (!map) return
+      const narrow = map.getContainer().clientWidth < 760
+      map.flyTo({
+        center: [lon, lat],
+        zoom,
+        speed: 0.85,
+        curve: 1.35,
+        essential: true,
+        padding: narrow
+          ? { top: 168, bottom: 300, left: 12, right: 68 }
+          : { top: 88, bottom: 48, left: 36, right: 84 },
+      })
     },
     frame(next) {
       mapRef.current?.flyTo({ ...VIEWS[next], speed: 0.72, curve: 1.4, essential: true })
@@ -142,6 +160,7 @@ export function GlobeMap({
       dragRotate: true,
       pitchWithRotate: true,
       touchPitch: true,
+      clickTolerance: 28,
       renderWorldCopies: false,
       fadeDuration: 180,
     })
@@ -185,8 +204,8 @@ export function GlobeMap({
         'fog-ground-blend': 0.2,
       })
       map.addSource('dash', { type: 'geojson', data: EMPTY_DASH })
-      map.addSource('regions', { type: 'geojson', data: EMPTY })
-      map.addSource('micro', { type: 'geojson', data: EMPTY })
+      map.addSource('regions', { type: 'geojson', data: EMPTY, promoteId: 'id' })
+      map.addSource('micro', { type: 'geojson', data: EMPTY, promoteId: 'id' })
       map.addLayer({
         id: 'dash-fill',
         type: 'fill',
@@ -200,6 +219,8 @@ export function GlobeMap({
         paint: {
           'line-color': [
             'case',
+            ['boolean', ['feature-state', 'active'], false],
+            '#ffffff',
             ['boolean', ['feature-state', 'solved'], false],
             '#46ffc8',
             ['boolean', ['feature-state', 'revealed'], false],
@@ -208,19 +229,22 @@ export function GlobeMap({
           ],
           'line-width': [
             'case',
-            ['any', ['boolean', ['feature-state', 'solved'], false], ['boolean', ['feature-state', 'revealed'], false]],
-            7,
+            ['boolean', ['feature-state', 'active'], false],
+            10,
             0,
           ],
-          'line-blur': 4,
-          'line-opacity': 0.85,
+          'line-blur': 3,
+          'line-opacity': 0.95,
         },
       })
       map.addLayer({
         id: 'regions-casing',
         type: 'line',
         source: 'regions',
-        paint: { 'line-color': 'rgba(2, 10, 18, 0.85)', 'line-width': 3.4 },
+        paint: {
+          'line-color': 'rgba(1, 6, 12, 0.94)',
+          'line-width': ['case', ['boolean', ['feature-state', 'active'], false], 8, 6],
+        },
       })
       map.addLayer({
         id: 'regions-fill',
@@ -229,27 +253,27 @@ export function GlobeMap({
         paint: {
           'fill-color': [
             'case',
+            ['boolean', ['feature-state', 'active'], false],
+            '#ffffff',
             ['boolean', ['feature-state', 'solved'], false],
             '#3dffc2',
             ['boolean', ['feature-state', 'revealed'], false],
             '#ffc46b',
-            ['boolean', ['feature-state', 'active'], false],
-            '#ffffff',
             ['boolean', ['feature-state', 'hover'], false],
-            '#b8f7ff',
-            '#7adfff',
+            '#d8fbff',
+            '#8eecff',
           ],
           'fill-opacity': [
             'case',
+            ['boolean', ['feature-state', 'active'], false],
+            0.55,
             ['boolean', ['feature-state', 'solved'], false],
-            0.46,
+            0.42,
             ['boolean', ['feature-state', 'revealed'], false],
             0.4,
-            ['boolean', ['feature-state', 'active'], false],
-            0.34,
             ['boolean', ['feature-state', 'hover'], false],
-            0.3,
-            0.14,
+            0.34,
+            0.26,
           ],
         },
       })
@@ -260,15 +284,15 @@ export function GlobeMap({
         paint: {
           'line-color': [
             'case',
+            ['boolean', ['feature-state', 'active'], false],
+            '#ffffff',
             ['boolean', ['feature-state', 'solved'], false],
             '#e9fff8',
             ['boolean', ['feature-state', 'revealed'], false],
-            '#ffe3ad',
-            ['boolean', ['feature-state', 'active'], false],
-            '#ffffff',
-            '#e7fbff',
+            '#ffe7b8',
+            '#f7feff',
           ],
-          'line-width': ['interpolate', ['linear'], ['zoom'], 1, 0.7, 4, 1.5, 8, 2.4],
+          'line-width': ['case', ['boolean', ['feature-state', 'active'], false], 4.5, 3],
         },
       })
       map.addLayer({
@@ -315,30 +339,71 @@ export function GlobeMap({
 
     map.on('rotate', () => stateRef.current.onBearing(map.getBearing()))
 
-    const pick = (point: PointLike) => {
-      if (!map.getLayer('regions-fill')) return ''
-      const features = map.queryRenderedFeatures(point, { layers: ['regions-fill', 'regions-line', 'micro-dot'] })
-      return features[0] ? featureId(features[0]) : ''
+    const pick = (point: { x: number; y: number }, sloppy: boolean) => {
+      const scores = new Map<string, number>()
+      const samples = sloppy
+        ? ([
+            [0, 0],
+            [12, 0],
+            [-12, 0],
+            [0, 12],
+            [0, -12],
+          ] as const)
+        : ([[0, 0]] as const)
+      for (const [dx, dy] of samples) {
+        const lngLat = map.unproject([point.x + dx, point.y + dy])
+        if (!onVisibleGlobe(map, lngLat.lng, lngLat.lat)) continue
+        const id = containingRegionId(lngLat.lng, lngLat.lat, indexRef.current)
+        if (!id) continue
+        scores.set(id, (scores.get(id) ?? 0) + (dx === 0 && dy === 0 ? 8 : 1))
+      }
+      const microData = microRef.current
+      if (microData) {
+        for (const feature of microData.features) {
+          if (!onVisibleGlobe(map, feature.properties.lon, feature.properties.lat)) continue
+          const projected = map.project([feature.properties.lon, feature.properties.lat])
+          const distance = Math.hypot(projected.x - point.x, projected.y - point.y)
+          if (distance > 18) continue
+          const id = feature.properties.id
+          if (!scores.has(id)) scores.set(id, 5)
+        }
+      }
+      let best = ''
+      let bestScore = 0
+      for (const [id, score] of scores) {
+        if (score > bestScore) {
+          best = id
+          bestScore = score
+        }
+      }
+      return best
     }
 
+    let hoverFrame = 0
+    let hoverPoint = { x: 0, y: 0 }
     map.on('mousemove', (event) => {
-      const id = pick(event.point)
-      map.getCanvas().style.cursor = id ? 'pointer' : ''
-      if (id === hoverRef.current) return
-      const previous = hoverRef.current
-      hoverRef.current = id || null
-      if (previous) {
-        map.setFeatureState({ source: 'regions', id: previous }, { hover: false })
-        map.setFeatureState({ source: 'micro', id: previous }, { hover: false })
-      }
-      if (id) {
-        map.setFeatureState({ source: 'regions', id }, { hover: true })
-        map.setFeatureState({ source: 'micro', id }, { hover: true })
-      }
+      hoverPoint = event.point
+      if (hoverFrame) return
+      hoverFrame = window.requestAnimationFrame(() => {
+        hoverFrame = 0
+        const id = pick(hoverPoint, false)
+        map.getCanvas().style.cursor = id ? 'pointer' : ''
+        if (id === hoverRef.current) return
+        const previous = hoverRef.current
+        hoverRef.current = id || null
+        if (previous) {
+          map.setFeatureState({ source: 'regions', id: previous }, { hover: false })
+          map.setFeatureState({ source: 'micro', id: previous }, { hover: false })
+        }
+        if (id) {
+          map.setFeatureState({ source: 'regions', id }, { hover: true })
+          map.setFeatureState({ source: 'micro', id }, { hover: true })
+        }
+      })
     })
 
     map.on('click', (event) => {
-      const id = pick(event.point)
+      const id = pick(event.point, true)
       if (id) stateRef.current.onRegionClick(id)
       else stateRef.current.onEmptyClick()
     })
@@ -353,6 +418,7 @@ export function GlobeMap({
     window.addEventListener('resize', resize)
 
     return () => {
+      window.cancelAnimationFrame(hoverFrame)
       window.removeEventListener('resize', resize)
       observer.disconnect()
       markersRef.current.forEach((marker) => marker.remove())
@@ -364,6 +430,8 @@ export function GlobeMap({
   }, [])
 
   useEffect(() => {
+    indexRef.current = indexRegions(regions)
+    microRef.current = micro
     const map = mapRef.current
     if (!ready || !map || !map.getSource('regions')) return
     ;(map.getSource('regions') as GeoJSONSource).setData(regions ?? EMPTY)
