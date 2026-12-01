@@ -64,6 +64,10 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [helpOpen, setHelpOpen] = useState(() => localStorage.getItem(HELP_KEY) !== '1')
   const [resetOpen, setResetOpen] = useState(false)
+  const [started, setStarted] = useState(false)
+  const [cleared, setCleared] = useState(false)
+  const pendingAsk = useRef(false)
+  const askNextRef = useRef<() => void>(() => {})
   const [bearing, setBearing] = useState(-18)
   const [imageryNote, setImageryNote] = useState('卫星影像')
   const [world, setWorld] = useState<GeoCollection | null>(null)
@@ -182,17 +186,6 @@ export default function App() {
     return place.data.name
   }
 
-  function openSingle(id: string) {
-    const place = placeOf(scope, id)
-    if (!place) return
-    clearInputs()
-    if (solved.has(id)) {
-      setPanel({ type: 'result', id, tone: 'ok', title: '已答对', detail: answerText(place) })
-      return
-    }
-    setPanel({ type: 'quiz', id })
-  }
-
   function openFact(id: string) {
     if (!placeOf(scope, id)) return
     setPanel({ type: 'fact', id })
@@ -211,9 +204,70 @@ export default function App() {
     })
   }
 
-  function onRegionClick(id: string) {
+  function questionZoom(span: number, zoom: number) {
+    if (span < 1) return Math.min(zoom, 6.8)
+    if (scope === 'world') return Math.min(5, Math.max(3.2, zoom))
+    return Math.min(6.4, Math.max(4.4, zoom))
+  }
+
+  function showQuiz(id: string, fly: boolean) {
+    const place = placeOf(scope, id)
+    const point = geoIndex.get(id)
+    if (!place || !point) return
+    clearInputs()
+    setCleared(false)
     setActiveId(id)
-    gateRef.current.click(id, { single: openSingle, double: openFact, triple: reveal })
+    setQuery('')
+    if (solved.has(id)) {
+      setPanel({ type: 'result', id, tone: 'ok', title: '已答对', detail: answerText(place) })
+    } else {
+      setPanel({ type: 'quiz', id })
+    }
+    if (fly) globeRef.current?.flyTo(point.lon, point.lat, questionZoom(point.span, point.zoom))
+  }
+
+  function askNext() {
+    if (!geoIndex.size) {
+      pendingAsk.current = true
+      return
+    }
+    pendingAsk.current = false
+    const ids = (scope === 'world' ? [...countryById.keys()] : provinces.map((province) => province.id)).filter(
+      (id) => !solved.has(id) && geoIndex.has(id),
+    )
+    if (!ids.length) {
+      gateRef.current.cancel()
+      setPanel(null)
+      setActiveId(null)
+      setCleared(true)
+      return
+    }
+    const others = activeId ? ids.filter((id) => id !== activeId) : ids
+    const pool = others.length ? others : ids
+    const large = pool.filter((id) => (geoIndex.get(id)?.span ?? 0) >= (scope === 'world' ? 8 : 3))
+    const bag = large.length ? large : pool
+    const next = bag[Math.floor(Math.random() * bag.length)]
+    gateRef.current.cancel()
+    showQuiz(next, true)
+  }
+
+  function startQuiz() {
+    localStorage.setItem(HELP_KEY, '1')
+    setHelpOpen(false)
+    setStarted(true)
+    askNext()
+  }
+
+  askNextRef.current = askNext
+
+  function onRegionClick(id: string) {
+    setStarted(true)
+    setActiveId(id)
+    gateRef.current.click(id, {
+      single: (target) => showQuiz(target, false),
+      double: openFact,
+      triple: reveal,
+    })
   }
 
   function onEmptyClick() {
@@ -228,6 +282,7 @@ export default function App() {
     setScope(next)
     setPanel(null)
     setActiveId(null)
+    setCleared(false)
     setQuery('')
     globeRef.current?.frame(next)
   }
@@ -237,6 +292,7 @@ export default function App() {
     gateRef.current.cancel()
     setChinaMode(next)
     setPanel(null)
+    setCleared(false)
     clearInputs()
   }
 
@@ -250,7 +306,7 @@ export default function App() {
       } else {
         setShake(true)
         window.setTimeout(() => setShake(false), 360)
-        setPanel({ type: 'result', id: activePlace.data.id, tone: 'bad', title: '回答不正确', detail: '可以改一改再提交。连续点同一地区三次可揭晓，揭晓不计为答对。' })
+        setPanel({ type: 'result', id: activePlace.data.id, tone: 'bad', title: '回答不正确', detail: '可以改一改再提交，或点「揭晓」。揭晓不计为答对。' })
       }
       return
     }
@@ -261,7 +317,7 @@ export default function App() {
       } else {
         setShake(true)
         window.setTimeout(() => setShake(false), 360)
-        setPanel({ type: 'result', id: activePlace.data.id, tone: 'bad', title: '回答不正确', detail: '名称不匹配。可试试通称、全称，或连续点三次揭晓。' })
+        setPanel({ type: 'result', id: activePlace.data.id, tone: 'bad', title: '回答不正确', detail: '名称不匹配。可试试通称、全称，或点「揭晓」。' })
       }
       return
     }
@@ -278,14 +334,14 @@ export default function App() {
   }
 
   function flyTo(id: string) {
-    const point = geoIndex.get(id)
-    if (!point) return
-    globeRef.current?.flyTo(point.lon, point.lat, point.zoom)
-    setActiveId(id)
+    setStarted(true)
     gateRef.current.cancel()
-    openSingle(id)
-    setQuery('')
+    showQuiz(id, true)
   }
+
+  useEffect(() => {
+    if (pendingAsk.current) askNextRef.current()
+  }, [regions, scope, chinaMode])
 
   const searchPool = scope === 'world' ? [...countryById.values()] : provinces
   const results = query.trim()
@@ -363,6 +419,9 @@ export default function App() {
                 </div>
               ) : null}
             </div>
+            <Button className="ask-launch" onClick={started ? askNext : startQuiz}>
+              {started ? '下一题' : '开始测验'}
+            </Button>
             <Button variant="secondary" onClick={() => setHelpOpen(true)}>帮助</Button>
             <Button variant="outline" onClick={() => setResetOpen(true)}>重置</Button>
           </div>
@@ -378,7 +437,7 @@ export default function App() {
         <Button variant="secondary" onClick={() => globeRef.current?.frame(scope)}>复位</Button>
       </div>
 
-      {!panel ? (
+      {!panel && !cleared ? (
         <div className="legend panel">
           <span><i className="open" />未作答</span>
           <span><i className="solved" />已答对</span>
@@ -400,6 +459,17 @@ export default function App() {
                   : '简称和省会（或首府、行政中心）都要正确。'}
             </p>
           ) : null}
+          <div className="sheet-actions">
+            <Button type="button" variant="secondary" onClick={() => openFact(quizPlace.data.id)}>
+              资料
+            </Button>
+            <Button type="button" variant="secondary" onClick={() => reveal(quizPlace.data.id)}>
+              揭晓
+            </Button>
+            <Button type="button" variant="outline" onClick={askNext}>
+              下一题
+            </Button>
+          </div>
           {panel.type === 'quiz' || (panel.type === 'result' && panel.tone === 'bad') ? (
             <form
               onSubmit={(event) => {
@@ -430,16 +500,18 @@ export default function App() {
                   autoComplete="off"
                 />
               )}
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div className="sheet-actions">
                 <Button type="submit">提交</Button>
-                <Button type="button" variant="secondary" onClick={() => openFact(quizPlace.kind === 'country' ? quizPlace.data.id : quizPlace.data.id)}>查看资料</Button>
-                <Button type="button" variant="ghost" onClick={onEmptyClick}>关闭</Button>
+                <Button type="button" variant="ghost" onClick={onEmptyClick}>
+                  关闭
+                </Button>
               </div>
             </form>
           ) : (
-            <div style={{ marginTop: 12 }}>
-              <Button variant="secondary" onClick={() => openFact(quizPlace.kind === 'country' ? quizPlace.data.id : quizPlace.data.id)}>查看资料</Button>
-              <Button variant="ghost" onClick={onEmptyClick}>关闭</Button>
+            <div className="sheet-actions">
+              <Button type="button" variant="ghost" onClick={onEmptyClick}>
+                关闭
+              </Button>
             </div>
           )}
           {panel.type === 'result' ? <div className={`feedback ${panel.tone === 'ok' ? 'ok' : panel.tone === 'reveal' ? 'reveal' : 'bad'}`}>{panel.detail}</div> : null}
@@ -474,7 +546,28 @@ export default function App() {
             )}
           </div>
           <p style={{ color: '#7f9eae', fontSize: 12 }}>面积与人口为近年公开统计的约数，供识图学习使用。</p>
-          <Button variant="secondary" onClick={onEmptyClick}>关闭</Button>
+          <div className="sheet-actions">
+            <Button type="button" variant="secondary" onClick={() => showQuiz(factPlace.data.id, false)}>
+              返回作答
+            </Button>
+            <Button type="button" onClick={() => reveal(factPlace.data.id)}>
+              揭晓
+            </Button>
+            <Button type="button" variant="outline" onClick={askNext}>
+              下一题
+            </Button>
+            <Button type="button" variant="ghost" onClick={onEmptyClick}>
+              关闭
+            </Button>
+          </div>
+        </section>
+      ) : null}
+
+      {cleared && !panel ? (
+        <section className="sheet panel" aria-live="polite">
+          <div className="kicker">进度</div>
+          <h2>这一模式已经全部作答</h2>
+          <p style={{ color: '#9ec8d8' }}>可以重置后再练，或切换世界 / 中国。</p>
         </section>
       ) : null}
 
@@ -482,23 +575,17 @@ export default function App() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>怎样使用寰宇识图</DialogTitle>
-            <DialogDescription>单击、双击和三击互不抢答，地图可旋转缩放。</DialogDescription>
+            <DialogDescription>点「开始测验」后，系统会飞到一处未作答地区并打开输入框。也可以直接点地图上的地区。</DialogDescription>
           </DialogHeader>
           <div className="field-grid">
-            <div className="field"><b>单击</b>选中地区并输入中文名称。中国地图还可切换到简称加省会。</div>
-            <div className="field"><b>双击</b>打开简况卡片，内容包括国体、政体或省级简称、民族与景点。</div>
-            <div className="field"><b>连点三次</b>揭晓答案，地区标成琥珀色“已揭晓”，不计入答对。</div>
-            <div className="field"><b>操作地球</b>拖动旋转，滚轮或双指缩放，右键或双指可调整倾角。手机请用右侧按钮。</div>
+            <div className="field"><b>开始测验 / 下一题</b>自动选一处未作答地区，飞过去、高亮，并打开作答。</div>
+            <div className="field"><b>点选</b>点中地区即可作答。中国地图还可切换到简称加省会。</div>
+            <div className="field"><b>资料</b>在答题卡上打开简况。国家含国体、政体、面积、人口、简称、建筑与文学作品；省级行政区含简称、民族与景点。快速连点两下也可以打开。</div>
+            <div className="field"><b>揭晓</b>在答题卡上显示答案，地区标成琥珀色，不计入答对。快速连点三下也可以揭晓。</div>
+            <div className="field"><b>操作地球</b>拖动旋转，滚轮或双指缩放。手机上轻微移动仍算点选；放大、缩小和复位在右侧。</div>
           </div>
           <DialogFooter>
-            <Button
-              onClick={() => {
-                localStorage.setItem(HELP_KEY, '1')
-                setHelpOpen(false)
-              }}
-            >
-              开始识图
-            </Button>
+            <Button onClick={startQuiz}>开始测验</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

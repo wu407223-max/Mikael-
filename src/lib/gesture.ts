@@ -4,19 +4,39 @@ type GestureHandlers = {
   triple: (id: string) => void
 }
 
-export function createClickGate(delay = 380) {
+type Schedule = {
+  set: (fn: () => void, ms: number) => number
+  clear: (id: number) => void
+}
+
+function browserSchedule(): Schedule {
+  return {
+    set(fn, ms) {
+      return globalThis.setTimeout(fn, ms) as unknown as number
+    },
+    clear(id) {
+      globalThis.clearTimeout(id)
+    },
+  }
+}
+
+export function createClickGate(delay = 560, schedule: Schedule = browserSchedule()) {
   let id: string | null = null
   let count = 0
   let timer = 0
   return {
     click(next: string, handlers: GestureHandlers) {
-      window.clearTimeout(timer)
+      schedule.clear(timer)
       if (id !== next) {
         id = next
         count = 0
       }
       count += 1
-      if (count >= 3) {
+      if (count === 1) {
+        handlers.single(next)
+      } else if (count === 2) {
+        handlers.double(next)
+      } else {
         const target = next
         id = null
         count = 0
@@ -25,15 +45,15 @@ export function createClickGate(delay = 380) {
       }
       const snapshot = count
       const target = next
-      timer = window.setTimeout(() => {
-        id = null
-        count = 0
-        if (snapshot === 1) handlers.single(target)
-        else handlers.double(target)
+      timer = schedule.set(() => {
+        if (id === target && count === snapshot) {
+          id = null
+          count = 0
+        }
       }, delay)
     },
     cancel() {
-      window.clearTimeout(timer)
+      schedule.clear(timer)
       id = null
       count = 0
     },
